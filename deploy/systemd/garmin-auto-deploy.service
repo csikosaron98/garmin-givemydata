@@ -1,0 +1,10 @@
+[Unit]
+Description=Deploy new garmin-givemydata commits (test, restart, roll back on failure)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/garmin-auto-deploy
+TimeoutStartSec=20min
+Nice=10

@@ -7,6 +7,7 @@ import logging
 import threading
 from datetime import date, timedelta
 from datetime import date as date_cls
+from pathlib import Path
 
 try:  # mcp SDK v1
     from mcp.server.fastmcp import FastMCP
@@ -3415,6 +3416,64 @@ def garmin_write_status(job_id: str = "") -> str:
     out = gw.job_status(job_id)
     out["write_enabled"] = gw.write_enabled()
     return json.dumps(out, separators=(",", ":"), default=str, ensure_ascii=False)
+
+
+DEPLOY_STATUS_FILE = ".deploy_status.json"
+DEPLOY_TEST_LOG = ".deploy_last_test.log"
+
+
+@mcp.tool()
+def garmin_deploy_status() -> str:
+    """What the auto-deploy timer last did on the server: state (up_to_date, deployed,
+    tests_failed, rolled_back, …), the running commit, when it last checked, and the tail
+    of the last failed test run. Read-only."""
+    return json.dumps(_deploy_status(Path(__file__).resolve().parent.parent), separators=(",", ":"),
+                      default=str, ensure_ascii=False)
+
+
+def _git_dirs(root):
+    """(gitdir, commondir) of a checkout; a linked worktree has a .git *file* pointing elsewhere."""
+    git = root / ".git"
+    if git.is_file():
+        line = git.read_text().strip()
+        gitdir = Path(line[len("gitdir:"):].strip()) if line.startswith("gitdir:") else git
+        if not gitdir.is_absolute():
+            gitdir = (root / gitdir).resolve()
+        common = gitdir
+        if (gitdir / "commondir").exists():
+            common = (gitdir / (gitdir / "commondir").read_text().strip()).resolve()
+        return gitdir, common
+    return git, git
+
+
+def _deploy_status(root) -> dict:
+    out: dict = {"running_commit": None}
+    try:
+        gitdir, common = _git_dirs(root)
+        head = (gitdir / "HEAD").read_text().strip()
+        if head.startswith("ref: "):
+            ref = common / head[5:]
+            out["running_branch"] = head[5:].rsplit("/", 1)[-1]
+            if ref.exists():
+                out["running_commit"] = ref.read_text().strip()[:12]
+            else:  # ref only in packed-refs
+                for line in (common / "packed-refs").read_text().splitlines():
+                    if line.endswith(" " + head[5:]):
+                        out["running_commit"] = line.split()[0][:12]
+        else:
+            out["running_commit"] = head[:12]
+    except OSError:
+        pass
+    try:
+        out["deploy"] = json.loads((root / DEPLOY_STATUS_FILE).read_text())
+    except (OSError, ValueError):
+        out["deploy"] = None  # auto-deploy not installed yet, or never ran
+    if out["deploy"] and out["deploy"].get("state") in ("tests_failed", "rolled_back", "pip_failed"):
+        try:
+            out["last_test_tail"] = (root / DEPLOY_TEST_LOG).read_text()[-2000:]
+        except OSError:
+            pass
+    return out
 
 
 # ---------------------------------------------------------------------------

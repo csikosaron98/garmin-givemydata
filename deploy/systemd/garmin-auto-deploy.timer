@@ -1,0 +1,11 @@
+[Unit]
+Description=Check GitHub for new garmin-givemydata commits every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

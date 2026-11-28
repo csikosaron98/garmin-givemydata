@@ -30,6 +30,8 @@ from .workout_builder import SpecError, build_workout, summarize
 log = logging.getLogger(__name__)
 
 PROJECT_DIR = Path(__file__).parent.parent
+# Exists while a write job runs, so the auto-deploy timer never restarts the server mid-write.
+BUSY_MARKER = PROJECT_DIR / ".garmin_write_running"
 JOB_TIMEOUT_SEC = 600
 MAX_JOBS_KEPT = 20
 
@@ -239,6 +241,16 @@ def _record(job: dict) -> None:
             _jobs.pop(_job_order.pop(0), None)
 
 
+def _mark_busy(on: bool) -> None:
+    try:
+        if on:
+            BUSY_MARKER.write_text(datetime.now(timezone.utc).isoformat())
+        else:
+            BUSY_MARKER.unlink(missing_ok=True)
+    except OSError:
+        pass  # the marker is a courtesy to the deployer, never a reason to fail a write
+
+
 def start_job(kind: str, summary: Any, fn: Callable[[Any], dict],
               client_factory: Callable[[], Any] = None) -> dict:
     """Run ``fn(client)`` in the background with a logged-in client; return the job record."""
@@ -265,6 +277,7 @@ def start_job(kind: str, summary: Any, fn: Callable[[Any], dict],
 
     def _bg():
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        _mark_busy(True)
         try:
             fut = pool.submit(_work)
             try:
@@ -278,6 +291,7 @@ def start_job(kind: str, summary: Any, fn: Callable[[Any], dict],
             pool.shutdown(wait=False)
             job["state"] = "done"
             job["finished_at"] = datetime.now(timezone.utc).isoformat()
+            _mark_busy(False)
             _run_lock.release()
 
     try:

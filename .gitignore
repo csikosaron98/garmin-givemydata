@@ -26,3 +26,9 @@ garmin_session.json
 .codex/
 downloaded_files/
 .DS_Store
+
+# auto-deploy state
+.deploy_status.json
+.deploy_status.json.tmp
+.deploy_last_test.log
+.garmin_write_running

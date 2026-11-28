@@ -159,3 +159,33 @@ echo "New connector URL: https://aroncsikos.duckdns.org$SECRET"
 Then put the new URL into the claude.ai connector and the FitBodAI dashboard.
 Treat it like a password: it is the only thing standing between the internet
 and the Garmin account.
+
+## Header key and auto-deploy (2026-11-28, later)
+
+The secret path leaked (it ends up in screenshots and terminal pastes), so the
+endpoint now takes a **header key**: `MCP_API_KEY` in `.env`, sent by the client as
+`Authorization: Bearer <key>` (or `X-API-Key`) to plain `https://aroncsikos.duckdns.org/mcp`.
+The claude.ai custom connector sets it under "Request headers". `MCP_PATH` still
+works as a second way in for clients that cannot send headers (the FitBodAI
+dashboard). Without the key `/mcp` answers 401, every other path 404, and
+`GET /healthz` answers `ok <commit>`. Writes need at least one of the two keys.
+
+**Auto-deploy.** `garmin-auto-deploy.timer` runs `/usr/local/sbin/garmin-auto-deploy`
+(a copy of `deploy/auto_deploy.sh`) every 5 minutes. When the branch's upstream has
+a new commit it: installs changed requirements, runs the whole test suite on the new
+commit in a throw-away worktree, fast-forwards, restarts `garmin-mcp-http`, and waits
+for `/healthz` to report the new commit — otherwise it resets to the previous commit
+and restarts again. It never touches local edits, rewritten history, or a server in
+the middle of a Garmin write, and a commit that failed is not retried until a newer
+one is pushed. Every round writes `.deploy_status.json`; the `garmin_deploy_status`
+MCP tool reports it (plus the failing test output). Changes to `auto_deploy.sh`
+itself or the unit files need the installer again.
+
+One-time setup on the VM (also generates the key and, with `--rotate`, a new secret path):
+
+```bash
+cd /home/opc/garmin-givemydata && git pull && sudo bash deploy/install_auto_deploy.sh --rotate
+```
+
+It prints the connector header and the dashboard URL once — copy them straight into
+the connector / dashboard and `clear` the screen. Logs: `journalctl -t garmin-auto-deploy`.

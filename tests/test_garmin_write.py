@@ -162,3 +162,24 @@ def test_edit_sets_puts_full_list(enabled):
     assert (method, path) == ("PUT", "/gc-api/activity-service/activity/123/exerciseSets")
     assert body["activityId"] == 123 and body["exerciseSets"][0]["weight"] == 52500
     assert res["result"]["status"] == "ok"
+
+
+def test_busy_marker_exists_only_while_a_write_runs(enabled, monkeypatch, tmp_path):
+    import threading
+    marker = tmp_path / ".garmin_write_running"
+    monkeypatch.setattr(gw, "BUSY_MARKER", marker)
+    gate = threading.Event()
+
+    class Slow(FakeClient):
+        def login(self):
+            gate.wait(2)
+            return True
+
+    job = gw.push_workout(SPEC, client_factory=lambda: Slow([{"status": 200, "data": {"workoutId": 1}}]))
+    t = time.time()
+    while not marker.exists() and time.time() - t < 2:
+        time.sleep(0.01)
+    assert marker.exists()  # the auto-deployer must see it and wait
+    gate.set()
+    wait(job["job_id"])
+    assert not marker.exists()
