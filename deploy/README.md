@@ -126,3 +126,36 @@ Check it without sending anything:
 `--force` ignores the time window and the once-a-day marker; `--date YYYY-MM-DD`
 builds an older day. A run that finds no sleep or readiness logs that it is
 waiting and exits 0 — the next quarter-hour tries again.
+
+## Secret path and Garmin writes (2026-11-28)
+
+The connector URL used to be `https://aroncsikos.duckdns.org/mcp` with no
+authentication at all: anyone who found it could read the whole database.
+`run_mcp_http.py` now serves on the path in `MCP_PATH` (from `.env`), and plain
+`/mcp` answers 404 once a secret path is set.
+
+The server can also **write to Garmin Connect** — create and schedule workouts,
+remove them from the calendar, correct a strength activity's sets
+(`garmin_workout_push`, `garmin_workout_schedule`, `garmin_workout_unschedule`,
+`garmin_workout_delete`, `garmin_activity_sets`, `garmin_write_status`). That is
+off unless `GARMIN_WRITE_ENABLED=1`, and the server refuses to start with writes
+on while `MCP_PATH` is still guessable. Writes run in the background through the
+same headless browser as the sync; a file lock in the browser profile
+(`.garmin_profile.lock`) makes the sync timer, an MCP sync and a write job wait
+for each other instead of colliding.
+
+Turning it on, on the VM:
+
+```bash
+cd /home/opc/garmin-givemydata
+git pull
+SECRET="/mcp-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
+printf '\nMCP_PATH=%s\nGARMIN_WRITE_ENABLED=1\n' "$SECRET" >> .env
+sudo systemctl restart garmin-mcp-http.service
+systemctl status garmin-mcp-http.service --no-pager | tail -5
+echo "New connector URL: https://aroncsikos.duckdns.org$SECRET"
+```
+
+Then put the new URL into the claude.ai connector and the FitBodAI dashboard.
+Treat it like a password: it is the only thing standing between the internet
+and the Garmin account.

@@ -3317,6 +3317,107 @@ def garmin_notes(days: int = 30) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Writing to Garmin Connect (off unless GARMIN_WRITE_ENABLED=1)
+# ---------------------------------------------------------------------------
+
+
+def _write_call(fn, *args, **kwargs) -> str:
+    from .workout_builder import SpecError
+
+    try:
+        return json.dumps(fn(*args, **kwargs), separators=(",", ":"), default=str, ensure_ascii=False)
+    except SpecError as exc:
+        return json.dumps({"status": "invalid", "message": str(exc)}, ensure_ascii=False)
+
+
+@mcp.tool()
+def garmin_workout_push(spec: dict, schedule_date: str = "", dry_run: bool = False) -> str:
+    """Create a workout in Garmin Connect and (optionally) put it on the watch's calendar.
+
+    WRITES TO THE REAL GARMIN ACCOUNT. Only use it when Áron has asked for the
+    workout to go to his watch. Runs in the background (~1 minute): the call
+    returns a job_id at once; check the outcome with garmin_write_status.
+    Call with dry_run=True first to see, step by step, what the watch will show.
+
+    *spec* is a short step list, built into Garmin's format by the server:
+    {"name": "Z2 50 perc (11.28.)", "sport": "running" | "strength",
+     "description": "...",
+     "steps": [
+       {"type": "warmup", "end": "time", "value": 300, "hr": [115, 134], "pace": ["5:45", "5:10"]},
+       {"type": "interval", "end": "time", "value": 2400, "hr": [133, 145], "pace": ["5:00", "4:35"], "primary": "hr"},
+       {"repeat": 4, "steps": [ {"type": "interval", "end": "distance", "value": 1000, "pace": ["3:52", "3:45"], "hr": [150, 167], "primary": "pace"},
+                                {"type": "recovery", "end": "time", "value": 120} ]},
+       {"type": "interval", "end": "reps", "value": 8, "exercise": {"category": "BENCH_PRESS", "name": "BARBELL_BENCH_PRESS"}, "weight_kg": 80},
+       {"type": "rest", "end": "time", "value": 150},
+       {"type": "rest", "end": "lap", "description": "Átállás – LAP, ha kész vagy"},
+       {"type": "cooldown", "end": "lap"}]}
+    type: warmup | cooldown | interval | recovery | rest; end: lap | time (s) | distance (m) | reps.
+    hr = [low, high] bpm; pace = two "m:ss" per-km values; primary picks the main target.
+    Strength exercise names are Garmin's UPPER_SNAKE names; a category with name null is allowed.
+    *schedule_date* (YYYY-MM-DD) also schedules it for that day.
+    """
+    from . import garmin_write as gw
+
+    return _write_call(gw.push_workout, spec, schedule_date=schedule_date, dry_run=dry_run)
+
+
+@mcp.tool()
+def garmin_workout_schedule(workout_id: int, date: str) -> str:
+    """Put an existing Garmin workout on the calendar for *date* (YYYY-MM-DD). Writes to Garmin;
+    runs in the background — check garmin_write_status."""
+    from . import garmin_write as gw
+
+    return _write_call(gw.schedule, workout_id, date)
+
+
+@mcp.tool()
+def garmin_workout_unschedule(date: str, workout_id: int = 0, schedule_id: int = 0) -> str:
+    """Remove a scheduled workout from the Garmin calendar on *date*. With neither id given it
+    removes every workout scheduled that day. The workout itself stays in the library.
+    Writes to Garmin; runs in the background — check garmin_write_status."""
+    from . import garmin_write as gw
+
+    return _write_call(gw.unschedule, date, workout_id or None, schedule_id or None)
+
+
+@mcp.tool()
+def garmin_workout_delete(workout_id: int) -> str:
+    """Delete a workout from the Garmin library (and so from every date it was scheduled on).
+    Only for workouts Claude created by mistake or Áron asked to remove. Writes to Garmin;
+    runs in the background — check garmin_write_status."""
+    from . import garmin_write as gw
+
+    return _write_call(gw.delete_workout, workout_id)
+
+
+@mcp.tool()
+def garmin_activity_sets(activity_id: int, edits: list[dict] | None = None) -> str:
+    """Read or correct the exercise sets of a strength activity in Garmin Connect.
+
+    Without *edits* it reads the sets (index, type, exercise, reps, weight) so you can
+    pick indexes. With *edits* it changes them and returns the sets as Garmin now has them.
+    Each edit: {"index": 12, "category": "ROW", "name": "V_GRIP_CABLE_ROW", "reps": 10,
+    "weight_kg": 52.5}; {"index": 18, "to_active": true, "category": "HYPEREXTENSION",
+    "name": null, "reps": 12, "weight_kg": 5} turns a rest into a set; {"index": 50,
+    "to_rest": true} turns a stray set into rest. Change only what Áron reported.
+    Writes to Garmin when edits are given; runs in the background — check garmin_write_status."""
+    from . import garmin_write as gw
+
+    return _write_call(gw.edit_sets, activity_id, edits)
+
+
+@mcp.tool()
+def garmin_write_status(job_id: str = "") -> str:
+    """Outcome of a Garmin write job (or the latest five without *job_id*): state running/done
+    and Garmin's own answer, refusals included."""
+    from . import garmin_write as gw
+
+    out = gw.job_status(job_id)
+    out["write_enabled"] = gw.write_enabled()
+    return json.dumps(out, separators=(",", ":"), default=str, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 

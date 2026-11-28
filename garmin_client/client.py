@@ -54,6 +54,13 @@ SSO_LOGIN_URL = (
 )
 
 CSRF_TTL = 1800  # 30 minutes — re-read meta tag after this
+# One browser per profile at a time. The sync timer, an MCP-triggered sync and a
+# write job all launch Chrome on the same profile directory; two at once corrupt
+# the profile's lock files and one of them dies mid-run. The lock is a file lock,
+# so it holds across processes (the timer is a separate systemd unit).
+_PROFILE_LOCK = ".garmin_profile.lock"
+PROFILE_LOCK_TIMEOUT = int(_os.environ.get("GMD_PROFILE_LOCK_TIMEOUT", "420"))
+WRITE_METHODS = ("POST", "PUT", "DELETE")
 _XVFB_SCREEN = "1920x1080x24"
 _SENTINEL = ".garmin_clean_exit"
 
@@ -149,6 +156,7 @@ class GarminClient:
         self._xvfb_display = None
         self._xvfb_prev_display = None
         self._save_raw_enabled = False
+        self._lock_fh = None
 
     # ── Display management ───────────────────────────────────────
 
@@ -309,8 +317,48 @@ class GarminClient:
 
     # ── Browser launch ───────────────────────────────────────────
 
+    def _acquire_profile_lock(self, timeout: float = None) -> None:
+        """Wait for exclusive use of the browser profile (cross-process)."""
+        if self._lock_fh is not None:
+            return
+        try:
+            import fcntl
+        except ImportError:  # Windows: no cross-process lock, keep old behaviour
+            return
+        timeout = PROFILE_LOCK_TIMEOUT if timeout is None else timeout
+        fh = open(self.profile_dir / _PROFILE_LOCK, "a+")
+        deadline = time.time() + timeout
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._lock_fh = fh
+                return
+            except OSError:
+                if time.time() >= deadline:
+                    fh.close()
+                    raise RuntimeError(
+                        f"Browser profile is in use by another Garmin job for over {int(timeout)}s"
+                    )
+                time.sleep(2)
+
+    def _release_profile_lock(self) -> None:
+        fh, self._lock_fh = self._lock_fh, None
+        if fh is None:
+            return
+        try:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        try:
+            fh.close()
+        except Exception:
+            pass
+
     def _launch_browser(self) -> None:
         """Launch SeleniumBase UC Chrome with appropriate display settings."""
+        self._acquire_profile_lock()
         self._cleanup_stale_locks()
 
         use_headless2 = False
@@ -769,6 +817,48 @@ class GarminClient:
             csrf,
         )
 
+    def api_send(self, method: str, api_path: str, body=None) -> dict:
+        """Send a write request (POST/PUT/DELETE) to a /gc-api endpoint via the browser.
+
+        Returns ``{"status": <http status or "error">, "data": <parsed JSON, text or None>}``.
+        Unlike :meth:`api_fetch` this never hides a failure: the caller gets the
+        status and Garmin's own error body, because a refused write has to be
+        reported, not retried blindly.
+        """
+        method = (method or "").upper()
+        if method not in WRITE_METHODS:
+            raise ValueError(f"api_send only does {WRITE_METHODS}, got {method!r}")
+        if not api_path.startswith("/gc-api/"):
+            raise ValueError("api_send only targets /gc-api/ paths")
+        self._ensure_on_garmin()
+        csrf = self._ensure_csrf()
+        payload = None if body is None else json.dumps(body)
+        result = self._driver.execute_async_script(
+            """
+            var callback = arguments[arguments.length - 1];
+            var method = arguments[0], url = arguments[1], csrf = arguments[2], body = arguments[3];
+            (async function() {
+                try {
+                    var h = {'connect-csrf-token': csrf || '', 'Accept': 'application/json',
+                             'di-backend': 'connectapi.garmin.com'};
+                    var opts = {method: method, credentials: 'include', headers: h,
+                                signal: AbortSignal.timeout(60000)};
+                    if (body !== null) { h['Content-Type'] = 'application/json'; opts.body = body; }
+                    var resp = await fetch(url, opts);
+                    var text = await resp.text();
+                    var data = null;
+                    if (text) { try { data = JSON.parse(text); } catch (e) { data = text.slice(0, 2000); } }
+                    return {status: resp.status, data: data};
+                } catch (e) { return {status: 'error', data: String(e)}; }
+            })().then(callback).catch(function(e) { callback({status: 'error', data: String(e)}); });
+        """,
+            method,
+            api_path,
+            csrf,
+            payload,
+        )
+        return result or {"status": "error", "data": "no response from browser"}
+
     def download_file(self, api_path: str) -> Optional[bytes]:
         """Download a binary file from a /gc-api endpoint. Returns bytes or None."""
         self._ensure_on_garmin()
@@ -1199,6 +1289,7 @@ class GarminClient:
             self._driver = None
         self._write_sentinel()
         self._stop_xvfb()
+        self._release_profile_lock()
 
 
 # ─── Utility functions ───────────────────────────────────────────
